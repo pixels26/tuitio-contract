@@ -1,9 +1,10 @@
 #![cfg(test)]
 
 use super::*;
+use crate::events::{InstitutionRegistered, InstitutionSuspended, InstitutionVerified};
 use soroban_sdk::{
-    testutils::Address as _, testutils::Events as _, testutils::MockAuth,
-    testutils::MockAuthInvoke, Env, String, Vec,
+    testutils::Address as _, testutils::Events as _, testutils::Ledger as _, testutils::MockAuth,
+    testutils::MockAuthInvoke, Env, Event, String, Vec,
 };
 
 fn setup() -> (Env, InstitutionRegistryClient<'static>, Address) {
@@ -325,6 +326,200 @@ fn count_tracks_registrations() {
     register_school(&env, &client);
     register_school(&env, &client);
     assert_eq!(client.count(), 3);
+}
+
+// ----- full status state machine and events ---------------------------------
+
+fn assert_contract_event<E: Event>(env: &Env, contract: &Address, expected: &E) {
+    let events = env.events().all().filter_by_contract(contract);
+    assert_eq!(
+        events.events().len(),
+        1,
+        "a successful transition must emit exactly one contract event"
+    );
+    assert_eq!(events.events()[0], expected.to_xdr(env, contract));
+}
+
+fn assert_no_events(env: &Env, contract: &Address) {
+    assert!(
+        env.events()
+            .all()
+            .filter_by_contract(contract)
+            .events()
+            .is_empty(),
+        "a rejected transition must not emit an event"
+    );
+}
+
+#[test]
+fn full_state_machine_walk_emits_one_event_per_transition() {
+    let (env, client, _admin) = setup();
+    let id = client.address.clone();
+    let school = Address::generate(&env);
+    let payout = Address::generate(&env);
+    let name = String::from_str(&env, "State Machine College");
+    let country = String::from_str(&env, "RW");
+
+    let registered_at = 1_000;
+    env.ledger().with_mut(|l| l.timestamp = registered_at);
+    client.register(&school, &payout, &name, &country);
+
+    assert_contract_event(
+        &env,
+        &id,
+        &InstitutionRegistered {
+            institution: school.clone(),
+            payout: payout.clone(),
+            name: name.clone(),
+            country: country.clone(),
+            registered_at,
+        },
+    );
+    assert_eq!(
+        client.get_institution(&school).status,
+        InstitutionStatus::Pending
+    );
+    assert!(!client.is_verified(&school));
+    assert_eq!(
+        client.try_payout_of(&school).err().unwrap().unwrap(),
+        RegistryError::InvalidStatus
+    );
+
+    // Pending -> Verified.
+    let verified_at = 2_000;
+    env.ledger().with_mut(|l| l.timestamp = verified_at);
+    client.verify(&school);
+
+    assert_contract_event(
+        &env,
+        &id,
+        &InstitutionVerified {
+            institution: school.clone(),
+            verified_at,
+        },
+    );
+    assert_eq!(
+        client.get_institution(&school).status,
+        InstitutionStatus::Verified
+    );
+    assert!(client.is_verified(&school));
+    assert_eq!(client.payout_of(&school), payout);
+
+    // Verified -> Suspended.
+    let suspended_at = 3_000;
+    env.ledger().with_mut(|l| l.timestamp = suspended_at);
+    client.suspend(&school);
+
+    assert_contract_event(
+        &env,
+        &id,
+        &InstitutionSuspended {
+            institution: school.clone(),
+            suspended_at,
+        },
+    );
+    assert_eq!(
+        client.get_institution(&school).status,
+        InstitutionStatus::Suspended
+    );
+    assert!(!client.is_verified(&school));
+    assert_eq!(
+        client.try_payout_of(&school).err().unwrap().unwrap(),
+        RegistryError::InvalidStatus
+    );
+
+    // Suspended -> Verified (re-verification) is valid and restores payable
+    // status without changing the stored record.
+    let reverified_at = 4_000;
+    env.ledger().with_mut(|l| l.timestamp = reverified_at);
+    client.verify(&school);
+
+    assert_contract_event(
+        &env,
+        &id,
+        &InstitutionVerified {
+            institution: school.clone(),
+            verified_at: reverified_at,
+        },
+    );
+    let record = client.get_institution(&school);
+    assert_eq!(record.status, InstitutionStatus::Verified);
+    assert_eq!(record.payout, payout);
+    assert_eq!(record.name, name);
+    assert_eq!(record.country, country);
+    assert_eq!(record.admin, school);
+    assert_eq!(record.registered_at, registered_at);
+    assert!(client.is_verified(&school));
+    assert_eq!(client.payout_of(&school), payout);
+}
+
+#[test]
+fn invalid_transitions_leave_state_untouched_and_emit_nothing() {
+    let (env, client, _admin) = setup();
+    let id = client.address.clone();
+    let (school, payout) = register_school(&env, &client);
+    let events_after_register = env.events().all().filter_by_contract(&id).events().len();
+    assert_eq!(env.events().all().filter_by_contract(&id).events().len(), 1);
+
+    // Pending -> Suspended is invalid.
+    let err = client.try_suspend(&school).err().unwrap().unwrap();
+    assert_eq!(err, RegistryError::InvalidStatus);
+    assert_eq!(
+        client.get_institution(&school).status,
+        InstitutionStatus::Pending
+    );
+    assert_no_events(&env, &id);
+
+    // Pending -> Verified is the only valid way forward.
+    env.ledger().with_mut(|l| l.timestamp = 1_000);
+    client.verify(&school);
+    assert_eq!(env.events().all().filter_by_contract(&id).events().len(), 1);
+
+    // Verified -> Verified is invalid.
+    env.ledger().with_mut(|l| l.timestamp = 2_000);
+    let err = client.try_verify(&school).err().unwrap().unwrap();
+    assert_eq!(err, RegistryError::InvalidStatus);
+    assert_eq!(
+        client.get_institution(&school).status,
+        InstitutionStatus::Verified
+    );
+    assert_no_events(&env, &id);
+
+    // Verified -> Suspended is valid.
+    env.ledger().with_mut(|l| l.timestamp = 3_000);
+    client.suspend(&school);
+    assert_eq!(env.events().all().filter_by_contract(&id).events().len(), 1);
+
+    // Suspended -> Suspended is invalid.
+    let err = client.try_suspend(&school).err().unwrap().unwrap();
+    assert_eq!(err, RegistryError::InvalidStatus);
+    assert_eq!(
+        client.get_institution(&school).status,
+        InstitutionStatus::Suspended
+    );
+    assert_no_events(&env, &id);
+
+    // Suspended -> Verified is valid and restores the original record fields.
+    env.ledger().with_mut(|l| l.timestamp = 4_000);
+    client.verify(&school);
+    assert_eq!(env.events().all().filter_by_contract(&id).events().len(), 1);
+    let record = client.get_institution(&school);
+    assert_eq!(record.status, InstitutionStatus::Verified);
+    assert_eq!(record.payout, payout);
+    assert_eq!(record.admin, school);
+    assert!(client.is_verified(&school));
+
+    // Unknown institutions cannot transition at all.
+    let ghost = Address::generate(&env);
+    assert_eq!(
+        client.try_verify(&ghost).err().unwrap().unwrap(),
+        RegistryError::InstitutionNotFound
+    );
+    assert_eq!(
+        client.try_suspend(&ghost).err().unwrap().unwrap(),
+        RegistryError::InstitutionNotFound
+    );
+    assert_no_events(&env, &id);
 }
 
 // ----- paginated listing ----------------------------------------------------
