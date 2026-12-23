@@ -64,6 +64,8 @@ impl TuitionEscrow {
     /// registry admin. `dispute_window` is in seconds and must be non-zero —
     /// a zero window would let an institution attest and release atomically,
     /// removing the sponsor's only check.
+    ///
+    /// Authorises: `admin`.
     pub fn initialize(
         env: Env,
         admin: Address,
@@ -73,6 +75,7 @@ impl TuitionEscrow {
         if env.storage().instance().has(&DataKey::Config) {
             return Err(EscrowError::AlreadyInitialized);
         }
+        admin.require_auth();
         if dispute_window == 0 {
             return Err(EscrowError::InvalidDisputeWindow);
         }

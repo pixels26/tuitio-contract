@@ -458,7 +458,6 @@ fn invalid_transitions_leave_state_untouched_and_emit_nothing() {
     let (env, client, _admin) = setup();
     let id = client.address.clone();
     let (school, payout) = register_school(&env, &client);
-    let events_after_register = env.events().all().filter_by_contract(&id).events().len();
     assert_eq!(env.events().all().filter_by_contract(&id).events().len(), 1);
 
     // Pending -> Suspended is invalid.
