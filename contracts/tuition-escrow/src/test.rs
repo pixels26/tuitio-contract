@@ -435,6 +435,135 @@ fn dispute_is_rejected_after_window_closes() {
     assert_eq!(err, EscrowError::DisputeWindowClosed);
 }
 
+// ----- dispute-window boundaries --------------------------------------------
+// `release_term` is inclusive of `release_after` (blocked while
+// `timestamp < release_after`), while `dispute_term` is exclusive at that
+// second (blocked once `timestamp >= release_after`). These tests pin both
+// sides at the exact boundary second.
+
+fn set_time_to(f: &Fixture, timestamp: u64) {
+    f.env.ledger().with_mut(|l| l.timestamp = timestamp);
+}
+
+#[test]
+fn release_is_rejected_one_second_before_release_after() {
+    let f = setup();
+    let grant_id = f.create();
+    f.escrow.attest_term(&grant_id, &0);
+    let release_after = f.escrow.get_term(&grant_id, &0).release_after;
+
+    set_time_to(&f, release_after - 1);
+
+    let err = f
+        .escrow
+        .try_release_term(&grant_id, &0)
+        .err()
+        .unwrap()
+        .unwrap();
+    assert_eq!(err, EscrowError::DisputeWindowOpen);
+    assert_eq!(
+        f.escrow.get_term(&grant_id, &0).status,
+        TermStatus::Attested
+    );
+    assert_eq!(f.token.balance(&f.school_payout), 0);
+}
+
+#[test]
+fn release_is_allowed_at_exact_release_after() {
+    let f = setup();
+    let grant_id = f.create();
+    f.escrow.attest_term(&grant_id, &0);
+    let release_after = f.escrow.get_term(&grant_id, &0).release_after;
+
+    set_time_to(&f, release_after);
+
+    f.escrow.release_term(&grant_id, &0);
+
+    assert_eq!(
+        f.escrow.get_term(&grant_id, &0).status,
+        TermStatus::Released
+    );
+    assert_eq!(f.token.balance(&f.school_payout), TERM_AMOUNT);
+    assert_eq!(f.escrow.get_grant(&grant_id).next_term, 1);
+}
+
+#[test]
+fn dispute_is_allowed_one_second_before_release_after() {
+    let f = setup();
+    let grant_id = f.create();
+    f.escrow.attest_term(&grant_id, &0);
+    let release_after = f.escrow.get_term(&grant_id, &0).release_after;
+
+    set_time_to(&f, release_after - 1);
+
+    f.escrow.dispute_term(&grant_id, &0);
+
+    assert_eq!(
+        f.escrow.get_term(&grant_id, &0).status,
+        TermStatus::Disputed
+    );
+}
+
+#[test]
+fn dispute_is_rejected_at_exact_release_after() {
+    let f = setup();
+    let grant_id = f.create();
+    f.escrow.attest_term(&grant_id, &0);
+    let release_after = f.escrow.get_term(&grant_id, &0).release_after;
+
+    set_time_to(&f, release_after);
+
+    let err = f
+        .escrow
+        .try_dispute_term(&grant_id, &0)
+        .err()
+        .unwrap()
+        .unwrap();
+    assert_eq!(err, EscrowError::DisputeWindowClosed);
+    assert_eq!(
+        f.escrow.get_term(&grant_id, &0).status,
+        TermStatus::Attested
+    );
+}
+
+/// At the exact `release_after` second, release is allowed while dispute is
+/// rejected. Two grants attested at the same timestamp make both outcomes
+/// visible at the same instant.
+#[test]
+fn exact_release_after_second_allows_release_but_not_dispute() {
+    let f = setup();
+    let releasable = f.create();
+    let disputable = f.create();
+    f.escrow.attest_term(&releasable, &0);
+    f.escrow.attest_term(&disputable, &0);
+    let release_after = f.escrow.get_term(&releasable, &0).release_after;
+    assert_eq!(
+        f.escrow.get_term(&disputable, &0).release_after,
+        release_after
+    );
+
+    set_time_to(&f, release_after);
+
+    f.escrow.release_term(&releasable, &0);
+    let err = f
+        .escrow
+        .try_dispute_term(&disputable, &0)
+        .err()
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(err, EscrowError::DisputeWindowClosed);
+    assert_eq!(
+        f.escrow.get_term(&releasable, &0).status,
+        TermStatus::Released
+    );
+    assert_eq!(
+        f.escrow.get_term(&disputable, &0).status,
+        TermStatus::Attested
+    );
+    assert_eq!(f.token.balance(&f.school_payout), TERM_AMOUNT);
+}
+
 #[test]
 fn dispute_requires_an_attested_term() {
     let f = setup();
