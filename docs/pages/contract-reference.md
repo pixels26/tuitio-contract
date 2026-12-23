@@ -135,3 +135,14 @@ Every state change emits a typed event (`registry_initialized`, `escrow_initiali
 `institution_verified`, `institution_suspended`, `payout_updated`,
 `admin_proposed`, `admin_proposal_cancelled`, `admin_changed`). The indexer decodes these to build the read model; field
 names in events are a public interface for downstream consumers.
+
+## Contract spec snapshot
+
+The escrow's exported `contractspecv0` interface is pinned by a golden snapshot
+in `contracts/tuition-escrow/spec/tuition_escrow.contractspec.xdr.txt` and
+checked by `contracts/tuition-escrow/tests/contract_spec_golden.rs`. Build the
+wasm with `stellar contract build` before running `cargo test`. Any change to
+the public interface fails the test with a readable diff. For an intentional
+change, regenerate the snapshot with
+`UPDATE_CONTRACT_SPEC_GOLDEN=1 cargo test -p tuition-escrow --test contract_spec_golden`
+and review the diff in the pull request.

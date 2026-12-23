@@ -113,10 +113,17 @@ Deployments are recorded in [`deployments/`](deployments/).
 Requires Rust 1.96+ with the `wasm32v1-none` target and the Stellar CLI 27+.
 
 ```bash
-cargo test                  # unit + property tests, both contracts
-stellar contract build      # wasm artifacts into target/
+stellar contract build      # wasm artifacts into target/; the golden spec test reads them
+cargo test                  # unit + property + golden spec tests, both contracts
 SOURCE=my-key ./scripts/deploy_testnet.sh   # deploy + initialize, in order
 ```
+
+The escrow's exported contract spec is pinned by a golden snapshot at
+`contracts/tuition-escrow/spec/tuition_escrow.contractspec.xdr.txt`. An
+intentional public-interface change fails `cargo test` with a readable diff;
+regenerate the snapshot with
+`UPDATE_CONTRACT_SPEC_GOLDEN=1 cargo test -p tuition-escrow --test contract_spec_golden`
+and review the result.
 
 The registry deploys **before** the escrow: the escrow stores the registry
 address at initialization and cross-calls it on every grant creation.
