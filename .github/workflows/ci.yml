@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: "1.96.0"
@@ -16,16 +19,16 @@ jobs:
     name: Test and lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.96.0
+        uses: dtolnay/rust-toolchain@9681addb66443584de5037dd6593c03758c0f8d0 # 1.96.0
         with:
           targets: wasm32v1-none
           components: clippy, rustfmt
 
       - name: Cache cargo registry and git
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry
@@ -35,7 +38,7 @@ jobs:
             ${{ runner.os }}-rust-${{ env.RUST_TOOLCHAIN }}-cargo-registry-
 
       - name: Cache cargo target artifacts
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: target
           key: ${{ runner.os }}-rust-${{ env.RUST_TOOLCHAIN }}-cargo-target-wasm32v1-none-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
@@ -44,7 +47,7 @@ jobs:
 
       - name: Cache stellar CLI
         id: stellar-cli-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.local/bin/stellar
           key: ${{ runner.os }}-stellar-cli-${{ env.STELLAR_CLI_VERSION }}
@@ -53,13 +56,13 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
 
       - name: Install stellar CLI
         if: steps.stellar-cli-cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p ~/.local/bin
-          curl -sL "https://github.com/stellar/stellar-cli/releases/download/v${STELLAR_CLI_VERSION}/stellar-cli-${STELLAR_CLI_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
+          curl -sSfL "https://github.com/stellar/stellar-cli/releases/download/v${STELLAR_CLI_VERSION}/stellar-cli-${STELLAR_CLI_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
             | tar xz -C ~/.local/bin
 
       - name: Add stellar CLI to PATH
@@ -72,3 +75,107 @@ jobs:
 
       - name: Tests
         run: cargo test --locked
+
+      - name: CI tooling tests
+        run: python3 -m unittest discover -s scripts/tests -v
+
+  build-and-docs:
+    name: Build, size budget and API docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@9681addb66443584de5037dd6593c03758c0f8d0 # 1.96.0
+        with:
+          targets: wasm32v1-none
+
+      - name: Cache cargo registry and git
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-rust-${{ env.RUST_TOOLCHAIN }}-cargo-build-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-rust-${{ env.RUST_TOOLCHAIN }}-cargo-build-
+
+      - name: Install stellar CLI
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -sSfL "https://github.com/stellar/stellar-cli/releases/download/v${STELLAR_CLI_VERSION}/stellar-cli-${STELLAR_CLI_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
+            | tar xz -C "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Build optimized contracts and spec JSON
+        run: ./scripts/build_contracts.sh
+
+      - name: Validate JSON configuration
+        run: python3 scripts/validate_manifests.py
+
+      - name: Enforce WASM size budgets
+        run: python3 scripts/check_wasm_size.py
+
+      - name: Prove over-budget artifacts are rejected
+        run: |
+          if python3 scripts/check_wasm_size.py \
+            --config scripts/tests/fixtures/budgets/over-budget.json \
+            --wasm-dir target/wasm-optimized; then
+            echo "::error::the over-budget fixture unexpectedly passed the size check"
+            exit 1
+          fi
+          echo "Over-budget fixture rejected as expected."
+
+      - name: Check generated API reference is current
+        run: python3 scripts/generate_api_reference.py --check
+
+      - name: Upload contract artifacts and specs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: contract-artifacts
+          path: |
+            target/wasm-optimized/*.wasm
+            target/spec/*.json
+          retention-days: 14
+
+  reproducibility:
+    name: Reproducible build verification
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@9681addb66443584de5037dd6593c03758c0f8d0 # 1.96.0
+        with:
+          targets: wasm32v1-none
+
+      - name: Cache cargo registry and git
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-rust-${{ env.RUST_TOOLCHAIN }}-cargo-repro-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-rust-${{ env.RUST_TOOLCHAIN }}-cargo-repro-
+
+      - name: Install stellar CLI
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -sSfL "https://github.com/stellar/stellar-cli/releases/download/v${STELLAR_CLI_VERSION}/stellar-cli-${STELLAR_CLI_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
+            | tar xz -C "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Build twice and compare hashes
+        run: ./scripts/check_reproducible_build.sh
+
+      - name: Verify recorded source commits and on-chain WASM hashes
+        run: |
+          python3 scripts/verify_wasm_hashes.py \
+            --manifest deployments/testnet-addresses.json \
+            --build-source \
+            --fetch-onchain
