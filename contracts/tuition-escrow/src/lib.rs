@@ -1256,10 +1256,13 @@ assert_eq!(escrow.next_grant_id(), 0);
     // ----- internal ---------------------------------------------------------
 
     fn config(env: &Env) -> Result<Config, EscrowError> {
-        env.storage()
+        let config: Config = env
+            .storage()
             .instance()
             .get(&DataKey::Config)
-            .ok_or(EscrowError::NotInitialized)
+            .ok_or(EscrowError::NotInitialized)?;
+        Self::bump_instance(env);
+        Ok(config)
     }
 
     fn require_active(grant: &Grant) -> Result<(), EscrowError> {
@@ -1288,6 +1291,7 @@ assert_eq!(escrow.next_grant_id(), 0);
         env.storage()
             .persistent()
             .extend_ttl(&key, ENTRY_TTL_THRESHOLD, ENTRY_TTL_EXTEND);
+        Self::bump_instance(env);
         Ok(grant)
     }
 
@@ -1300,8 +1304,9 @@ assert_eq!(escrow.next_grant_id(), 0);
     }
 
     /// Terms default to `Pending` rather than being written at creation, so a
-    /// 12-term grant costs one storage entry instead of thirteen. A stored
-    /// term is extended on read so long grants keep their settled terms alive.
+    /// 12-term grant costs one storage entry instead of thirteen. Stored
+    /// terms are extended on read, like grants, so periodic reads keep an
+    /// attested term alive across a multi-year grant.
     fn load_term(env: &Env, grant_id: u64, term_index: u32) -> Term {
         let key = DataKey::Term(grant_id, term_index);
         match env.storage().persistent().get::<_, Term>(&key) {
