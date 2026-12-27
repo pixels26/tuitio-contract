@@ -88,6 +88,7 @@ impl Fixture {
             &self.token_id,
             &TERM_AMOUNT,
             &terms_total,
+            &None,
         )
     }
 
@@ -759,6 +760,7 @@ fn failed_transitions_emit_no_events() {
             &f.token_id,
             &0,
             &2,
+            &None,
         ),
         EscrowError::InvalidAmount,
     );
