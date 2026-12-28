@@ -51,4 +51,8 @@ pub enum EscrowError {
     InvalidToken = 22,
     /// No admin handover is pending.
     NoPendingAdmin = 23,
+    /// No upgrade proposal is pending.
+    NoPendingUpgrade = 24,
+    /// The pending upgrade's timelock has not yet elapsed.
+    UpgradeTimelockActive = 25,
 }

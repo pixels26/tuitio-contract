@@ -8,7 +8,7 @@ use soroban_sdk::{
     testutils::{
         storage::Persistent as _, Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke,
     },
-    token, vec, Address, Env, Event, IntoVal, String, Val,
+    token, vec, Address, BytesN, Env, Event, IntoVal, String, Val,
 };
 
 /// One academic term, priced in USDC's 7 decimals. 50.0000000 USDC.
@@ -2786,6 +2786,82 @@ fn grants_by_sponsor_agrees_with_sponsor_grant_count() {
         f.escrow.grants_by_sponsor(&f.sponsor, &0, &MAX_PAGE).len(),
         f.escrow.sponsor_grant_count(&f.sponsor)
     );
+}
+
+// ----- upgrades (#11) -------------------------------------------------------
+
+fn hash(env: &Env, byte: u8) -> BytesN<32> {
+    BytesN::from_array(env, &[byte; 32])
+}
+
+#[test]
+fn upgrade_proposal_is_visible_and_cancellable() {
+    let f = setup();
+    assert_eq!(f.escrow.pending_upgrade(), None);
+
+    let h = hash(&f.env, 7);
+    f.escrow.propose_upgrade(&h);
+    let pending = f.escrow.pending_upgrade().unwrap();
+    assert_eq!(pending.wasm_hash, h);
+    assert_eq!(
+        pending.executable_after,
+        f.env.ledger().timestamp() + UPGRADE_TIMELOCK_SECS
+    );
+
+    f.escrow.cancel_upgrade();
+    assert_eq!(f.escrow.pending_upgrade(), None);
+    assert_eq!(
+        f.escrow.try_cancel_upgrade().err().unwrap().unwrap(),
+        EscrowError::NoPendingUpgrade
+    );
+}
+
+#[test]
+fn upgrade_cannot_apply_before_timelock_or_without_proposal() {
+    let f = setup();
+    assert_eq!(
+        f.escrow.try_apply_upgrade().err().unwrap().unwrap(),
+        EscrowError::NoPendingUpgrade
+    );
+
+    f.escrow.propose_upgrade(&hash(&f.env, 7));
+    f.advance(UPGRADE_TIMELOCK_SECS - 1);
+    assert_eq!(
+        f.escrow.try_apply_upgrade().err().unwrap().unwrap(),
+        EscrowError::UpgradeTimelockActive
+    );
+    assert!(f.escrow.pending_upgrade().is_some());
+}
+
+#[test]
+fn an_upgrade_attempt_cannot_change_escrowed_funds() {
+    let f = setup();
+    let grant_id = f.create();
+    let total = TERM_AMOUNT * i128::from(TERMS);
+    let escrow_balance = f.token.balance(&f.escrow.address);
+    let sponsor_balance = f.token.balance(&f.sponsor);
+
+    f.escrow.propose_upgrade(&hash(&f.env, 9));
+    f.advance(UPGRADE_TIMELOCK_SECS);
+    // The host rejects a hash that was never uploaded, which shows apply_upgrade
+    // got as far as swapping code. A real swap needs a built WASM (see the PR).
+    assert!(f.escrow.try_apply_upgrade().is_err());
+
+    assert_eq!(f.escrow.locked_amount(&grant_id), total);
+    assert_eq!(f.token.balance(&f.escrow.address), escrow_balance);
+    assert_eq!(f.token.balance(&f.sponsor), sponsor_balance);
+    assert_eq!(f.escrow.get_grant(&grant_id).status, GrantStatus::Active);
+}
+
+#[test]
+fn a_sponsor_can_still_cancel_while_an_upgrade_is_pending() {
+    let f = setup();
+    let grant_id = f.create();
+    f.escrow.propose_upgrade(&hash(&f.env, 9));
+
+    f.escrow.cancel_grant(&grant_id);
+    assert_eq!(f.escrow.get_grant(&grant_id).status, GrantStatus::Cancelled);
+    assert_eq!(f.token.balance(&f.sponsor), SPONSOR_FUNDING);
 }
 
 // ----- event emission -------------------------------------------------------

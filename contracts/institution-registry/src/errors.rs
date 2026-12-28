@@ -22,4 +22,8 @@ pub enum RegistryError {
     NoPendingAdmin = 8,
     /// No operator handover is outstanding for the institution.
     NoPendingOperator = 9,
+    /// No upgrade proposal is pending.
+    NoPendingUpgrade = 10,
+    /// The pending upgrade's timelock has not yet elapsed.
+    UpgradeTimelockActive = 11,
 }
